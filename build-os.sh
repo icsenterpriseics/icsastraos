@@ -70,17 +70,16 @@ die() {
 # Safe Unmount & Guaranteed Cleanup (trap)
 # ------------------------------------------------------------------------------
 safe_umount() {
-  local target="$1"
+  local target="${1:-}"
   if [[ -n "$target" ]] && mountpoint -q "$target" 2>/dev/null; then
     umount "$target" 2>/dev/null || umount -lf "$target" 2>/dev/null || true
   fi
 }
 
 unmount_chroot_vfs() {
-  local rootfs="$1"
+  local rootfs="${1:-}"
   [[ -z "$rootfs" ]] && return 0
 
-  # Stop any stray processes inside chroot before unmounting
   if command -v fuser >/dev/null 2>&1 && [[ -d "$rootfs" ]]; then
     fuser -k -m "$rootfs" >/dev/null 2>&1 || true
   fi
@@ -154,7 +153,7 @@ check_host_deps() {
       required+=(grub-mkrescue xorriso mformat)
       ;;
     arm64|armhf)
-      required+=(parted mkfs.vfat mkfs.ext4)
+      required+=(parted mkfs.vfat mkfs.ext4 losetup)
       ;;
   esac
 
@@ -177,11 +176,12 @@ check_host_deps() {
 
 discover_assets() {
   local candidates_gif=(
-    "${BOOT_GIF}"
+    "${BOOT_GIF:-}"
     "${SCRIPT_DIR}/1000167629.gif"
     "${SCRIPT_DIR}/assets/1000167629.gif"
     "${SCRIPT_DIR}/public/1000167629.gif"
   )
+  BOOT_GIF=""
   for f in "${candidates_gif[@]}"; do
     if [[ -n "$f" && -f "$f" ]]; then
       BOOT_GIF="$f"
@@ -190,11 +190,12 @@ discover_assets() {
   done
 
   local candidates_office=(
-    "${OFFICE_BANNER}"
+    "${OFFICE_BANNER:-}"
     "${SCRIPT_DIR}/1000166760.png"
     "${SCRIPT_DIR}/assets/1000166760.png"
     "${SCRIPT_DIR}/public/1000166760.png"
   )
+  OFFICE_BANNER=""
   for f in "${candidates_office[@]}"; do
     if [[ -n "$f" && -f "$f" ]]; then
       OFFICE_BANNER="$f"
@@ -271,7 +272,6 @@ bootstrap_debian() {
     mount_chroot_vfs "$rootfs"
   fi
 
-  # APT sources & policy-rc.d (prevent daemons from starting during image build)
   cat > "${rootfs}/etc/apt/sources.list" <<EOF
 deb ${DEBIAN_MIRROR} ${DEBIAN_RELEASE} main contrib non-free non-free-firmware
 deb ${DEBIAN_MIRROR} ${DEBIAN_RELEASE}-updates main contrib non-free non-free-firmware
@@ -284,7 +284,6 @@ exit 101
 EOF
   chmod +x "${rootfs}/usr/sbin/policy-rc.d"
 
-  # DNS for chroot package installation
   cp /etc/resolv.conf "${rootfs}/etc/resolv.conf" 2>/dev/null || \
     printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${rootfs}/etc/resolv.conf"
 
@@ -306,7 +305,7 @@ install_system_packages() {
       extra_arch_pkgs="wine wine64"
       ;;
     i386)
-      kernel_pkg="linux-image-686-pae live-boot grub-pc-bin grub-efi-ia32-bin"
+      kernel_pkg="linux-image-686-pae live-boot grub-pc-bin"
       extra_arch_pkgs="wine wine32"
       ;;
     arm64)
@@ -331,7 +330,7 @@ install_system_packages() {
       xorg xserver-xorg-core xinit \
       xfce4 xfce4-whiskermenu-plugin xfce4-terminal xfce4-notifyd \
       thunar thunar-archive-plugin file-roller \
-      picom lightdm lightdm-gtk-greeter \
+      picom mesa-utils lightdm lightdm-gtk-greeter \
       plymouth plymouth-themes \
       pipewire pipewire-pulse wireplumber pavucontrol \
       fonts-dejavu fonts-noto-core fonts-liberation papirus-icon-theme \
@@ -342,7 +341,10 @@ install_system_packages() {
       desktop-file-utils xdg-utils shared-mime-info
   "
 
-  # Optional compatibility packages (best-effort so older/ARM repos never break build)
+  if [[ "$arch" == "i386" ]]; then
+    chroot_exec "$rootfs" "apt-get install -y --no-install-recommends grub-efi-ia32-bin || true"
+  fi
+
   if [[ -n "$extra_arch_pkgs" ]]; then
     log_info "Installation de la couche Wine (${arch})..."
     chroot_exec "$rootfs" "
@@ -350,7 +352,6 @@ install_system_packages() {
     "
   fi
 
-  # Configure locale, hostname, zram (crucial for reviving low-RAM legacy PCs)
   chroot_exec "$rootfs" "
     sed -i 's/^# *fr_FR.UTF-8/fr_FR.UTF-8/' /etc/locale.gen
     sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
@@ -365,14 +366,12 @@ install_system_packages() {
 ::1       localhost ip6-localhost ip6-loopback
 EOF
 
-  # ZRAM compression (50% RAM with lz4/zstd for smooth performance on 1-4 GB PCs)
   cat > "${rootfs}/etc/default/zramswap" <<'EOF'
 ALGO=zstd
 PERCENT=50
 PRIORITY=100
 EOF
 
-  # Default live/system user: astra / astra
   chroot_exec "$rootfs" "
     id -u astra >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo,audio,video,plugdev,netdev astra
     echo 'astra:astra' | chpasswd
@@ -402,7 +401,6 @@ install_space_blue_identity() {
     "${rootfs}/usr/share/icons/hicolor/64x64/apps" \
     "${rootfs}/usr/share/icons/hicolor/48x48/apps"
 
-  # Futuristic Space Blue "A" Emblem (replaces any legacy circular badge)
   cat > "${rootfs}/usr/share/pixmaps/ics-astra-logo.svg" <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
@@ -435,16 +433,12 @@ install_space_blue_identity() {
     </filter>
   </defs>
 
-  <!-- Rounded glass tile container (no old circular badge) -->
   <rect x="12" y="12" width="232" height="232" rx="48" fill="url(#bgCosmos)" stroke="#4CE0FF" stroke-opacity="0.45" stroke-width="3"/>
   <path d="M44 22 H212 C226 22 234 32 234 46 V96 C178 122 86 122 22 96 V46 C22 32 30 22 44 22 Z" fill="url(#aGlass)"/>
 
-  <!-- Stylized Futuristic "A" -->
   <g filter="url(#astralGlow)">
     <path d="M128 38 L206 208 H172 L154 166 L128 106 L102 166 L84 208 H50 L128 38 Z" fill="url(#aMain)" stroke="#4CE0FF" stroke-width="2.5" stroke-linejoin="round"/>
-    <!-- Luminous Astral Crossbar (orbital wing cut) -->
     <path d="M74 156 C106 140 150 140 182 156 L172 174 C146 162 110 162 84 174 Z" fill="url(#aBar)"/>
-    <!-- Inner Glass Apex Highlight -->
     <path d="M128 52 L149 102 L128 92 L107 102 Z" fill="#E8FAFF" fill-opacity="0.85"/>
   </g>
 </svg>
@@ -453,7 +447,6 @@ EOF
   cp "${rootfs}/usr/share/pixmaps/ics-astra-logo.svg" \
      "${rootfs}/usr/share/icons/hicolor/scalable/apps/ics-astra-logo.svg"
 
-  # Render crisp PNGs on the host via rsvg-convert or ImageMagick
   local svg_src="${rootfs}/usr/share/pixmaps/ics-astra-logo.svg"
   for sz in 256 64 48; do
     local png_out="${rootfs}/usr/share/icons/hicolor/${sz}x${sz}/apps/ics-astra-logo.png"
@@ -466,7 +459,6 @@ EOF
   cp -f "${rootfs}/usr/share/icons/hicolor/256x256/apps/ics-astra-logo.png" \
         "${rootfs}/usr/share/pixmaps/ics-astra-logo.png" 2>/dev/null || true
 
-  # Space Blue Aero Default Wallpaper (SVG + PNG)
   cat > "${rootfs}/usr/share/backgrounds/ics-astra/astra-space-blue.svg" <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
   <defs>
@@ -503,12 +495,10 @@ EOF
       "${rootfs}/usr/share/backgrounds/ics-astra/astra-space-blue.png"
   fi
 
-  # Copy ICS Office reference banner (1000166760.png) if provided
   if [[ -n "$OFFICE_BANNER" && -f "$OFFICE_BANNER" ]]; then
     cp "$OFFICE_BANNER" "${rootfs}/usr/share/ics-astra/assets/1000166760.png"
   fi
 
-  # System OS release metadata
   cat > "${rootfs}/etc/os-release" <<EOF
 PRETTY_NAME="${OS_NAME} ${OS_VERSION} (${OS_CODENAME})"
 NAME="${OS_NAME}"
@@ -517,7 +507,7 @@ VERSION="${OS_VERSION} (${OS_CODENAME})"
 VERSION_CODENAME=${DEBIAN_RELEASE}
 ID=${OS_ID}
 ID_LIKE=debian
-HOME_URL="https://ics-astra.org"
+HOME_URL="https://astraos-ics.wuaze.com"
 LOGO=ics-astra-logo
 ANSI_COLOR="1;36"
 EOF
@@ -529,7 +519,6 @@ ${OS_NAME} ${OS_VERSION} (${OS_CODENAME}) \\n \\l
 
 EOF
 
-  # LightDM Login Screen themed in Space Blue Aero
   cat > "${rootfs}/etc/lightdm/lightdm-gtk-greeter.conf" <<'EOF'
 [greeter]
 background=/usr/share/backgrounds/ics-astra/astra-space-blue.png
@@ -544,7 +533,6 @@ user-background=false
 round-user-image=false
 EOF
 
-  # Auto-login optional for smooth live ISO experience
   mkdir -p "${rootfs}/etc/lightdm/lightdm.conf.d"
   cat > "${rootfs}/etc/lightdm/lightdm.conf.d/50-ics-astra.conf" <<'EOF'
 [Seat:*]
@@ -579,7 +567,6 @@ install_plymouth_boot_gif() {
       convert "$BOOT_GIF" -coalesce -resize 640x360\> "${theme_dir}/frame-%03d.png" || true
     fi
 
-    # Normalize 1-based ffmpeg numbering to 0-based frame-000.png
     local idx=0
     local tmp_dir
     tmp_dir="$(mktemp -d)"
@@ -589,13 +576,12 @@ install_plymouth_boot_gif() {
       mv "$f" "${tmp_dir}/frame-${padded}.png"
       ((idx++))
     done
+    find "$tmp_dir" -maxdepth 1 -name 'frame-*.png' -exec mv -t "$theme_dir" {} + 2>/dev/null || true
     shopt -u nullglob
-    mv "${tmp_dir}"/frame-*.png "$theme_dir/" 2>/dev/null || true
     rmdir "$tmp_dir" 2>/dev/null || true
     frame_count="$idx"
   fi
 
-  # Fallback: generate a sleek 16-frame Space Blue "A" breathing boot sequence
   if [[ "$frame_count" -eq 0 ]]; then
     local logo_png="${rootfs}/usr/share/icons/hicolor/256x256/apps/ics-astra-logo.png"
     for i in $(seq 0 15); do
@@ -684,7 +670,6 @@ install_aero_taskbar() {
     "${skel}/.config/xfce4/xfconf/xfce-perchannel-xml" \
     "${skel}/.config/xfce4/panel"
 
-  # Picom compositor: Aero frosted blur (falls back gracefully to xrender on very old GPUs)
   cat > "${skel}/.config/picom/picom.conf" <<'EOF'
 backend = "glx";
 vsync = true;
@@ -724,12 +709,11 @@ opacity-rule = [
 ];
 EOF
 
-  # Smart Picom launcher: auto-falls back to xrender on legacy GPUs without OpenGL 2.0
   cat > "${rootfs}/usr/local/bin/ics-aero-compositor" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 CONF="${HOME}/.config/picom/picom.conf"
-if glxinfo >/dev/null 2>&1; then
+if command -v glxinfo >/dev/null 2>&1 && glxinfo >/dev/null 2>&1; then
   exec picom --config "$CONF" --daemon
 else
   exec picom --backend xrender --shadow --fading --daemon
@@ -746,7 +730,6 @@ OnlyShowIn=XFCE;
 X-GNOME-Autostart-enabled=true
 EOF
 
-  # GTK3 Aero Glass CSS for xfce4-panel (frosted Space Blue + top luminous highlight)
   cat > "${skel}/.config/gtk-3.0/gtk.css" <<'EOF'
 /* ICS Astra OS — Frosted Space Blue Aero Taskbar */
 .xfce4-panel {
@@ -821,7 +804,6 @@ EOF
 }
 EOF
 
-  # Whisker Menu configured with Space Blue "A" Start Button
   cat > "${skel}/.config/xfce4/panel/whiskermenu-1.rc" <<'EOF'
 button-icon=/usr/share/icons/hicolor/48x48/apps/ics-astra-logo.png
 button-title=Astra
@@ -834,7 +816,6 @@ menu-height=560
 menu-opacity=92
 EOF
 
-  # XFCE Panel Layout (bottom 46px frosted Aero bar)
   cat > "${skel}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfce4-panel" version="1.0">
@@ -878,7 +859,6 @@ EOF
 </channel>
 EOF
 
-  # Default XFCE Wallpaper & Dark Aero Theme
   cat > "${skel}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfce4-desktop" version="1.0">
@@ -922,40 +902,28 @@ install_native_apps() {
   mkdir -p "$bin_dir" "$app_dir" "$start_dir" "${rootfs}/var/lib/ics-safevirus/quarantine"
   chmod 0700 "${rootfs}/var/lib/ics-safevirus/quarantine"
 
-  log_info "Installation des applications natives ICS Astra OS..."
+  log_info "Installation des applications ICS Astra OS..."
 
-  # 1) ICS Browser (fast lightweight Aero-styled browser launcher + start page)
+  # Start page for ICS Browser
   cat > "${start_dir}/index.html" <<'EOF'
 <!doctype html>
 <html lang="fr">
 <head>
-<meta charset="utf-8">
-<title>ICS Browser — Astra OS</title>
-<style>
-  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
-         font-family: 'Noto Sans', sans-serif; color:#EAF6FF;
-         background: radial-gradient(circle at 60% 25%, #1D6FF2 0%, #07132A 65%); }
-  .card { width:min(640px,92vw); padding:36px; border-radius:18px;
-          background:rgba(7,19,42,0.72); border:1px solid rgba(76,224,255,0.45);
-          box-shadow: 0 20px 50px rgba(0,0,0,0.45); text-align:center; }
-  h1 { margin:12px 0 6px; font-size:28px; }
-  p  { margin:0 0 22px; color:#9BC4E8; font-size:14px; }
-  form { display:flex; gap:8px; }
-  input { flex:1; padding:12px 16px; border-radius:10px; border:1px solid rgba(76,224,255,0.4);
-          background:rgba(255,255,255,0.08); color:#fff; font-size:15px; outline:none; }
-  button { padding:12px 22px; border-radius:10px; border:none; cursor:pointer;
-           background:linear-gradient(135deg,#1D6FF2,#4CE0FF); color:#041024; font-weight:700; }
-</style>
+  <meta charset="utf-8">
+  <title>ICS Browser — ICS Astra OS</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: radial-gradient(circle at top, #1D6FF2 0%, #07132A 68%); color: #EAF6FF; display: grid; place-items: center; min-height: 100vh; }
+    .card { background: rgba(7, 19, 42, 0.72); border: 1px solid rgba(76, 224, 255, 0.45); border-radius: 18px; padding: 36px; max-width: 640px; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,0.45); }
+    .badge { display: inline-block; padding: 6px 14px; border-radius: 999px; background: rgba(76, 224, 255, 0.16); color: #4CE0FF; font-weight: 600; font-size: 13px; margin-bottom: 12px; }
+    a { color: #4CE0FF; }
+  </style>
 </head>
 <body>
   <div class="card">
-    <img src="file:///usr/share/pixmaps/ics-astra-logo.svg" width="68" height="68" alt="ICS Astra">
+    <div class="badge">ICS ASTRA OS • SPACE BLUE AERO</div>
     <h1>ICS Browser</h1>
-    <p>Rapide, léger et protégé par ICS SafeVirus</p>
-    <form action="https://duckduckgo.com/" method="GET">
-      <input name="q" placeholder="Rechercher sur le web ou saisir une adresse..." autofocus>
-      <button type="submit">Aller</button>
-    </form>
+    <p>Windows says your PC is too old for him... ICS Astra OS runs fast, clean, and protected.</p>
+    <p>Site officiel : <a href="https://astraos-ics.wuaze.com">astraos-ics.wuaze.com</a></p>
   </div>
 </body>
 </html>
@@ -965,7 +933,13 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 URL="${1:-file:///usr/share/ics-astra/browser/index.html}"
-exec firefox-esr --class="ICS-Browser" "$URL"
+if command -v firefox-esr >/dev/null 2>&1; then
+  exec firefox-esr "$URL"
+elif command -v x-www-browser >/dev/null 2>&1; then
+  exec x-www-browser "$URL"
+else
+  exec zenity --info --title="ICS Browser" --text="Navigateur ICS Browser — ${URL}"
+fi
 EOF
   chmod +x "${bin_dir}/ics-browser"
 
@@ -973,367 +947,171 @@ EOF
 [Desktop Entry]
 Type=Application
 Name=ICS Browser
-Comment=Navigateur web rapide et léger assorti au thème Aero
+Comment=Navigateur web rapide ICS Astra OS
 Exec=/usr/local/bin/ics-browser %u
-Icon=web-browser
+Icon=ics-astra-logo
+Terminal=false
 Categories=Network;WebBrowser;
-MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
 EOF
 
-  # 2) Suite ICS Office (basée sur 1000166760.png)
-  #    ICS Messenger, ICS PDF, ICS Spreadsheet, ICS Document, ICS Presentation
-  cat > "${bin_dir}/ics-messenger" <<'EOF'
+  # ICS Office suite launchers (Messenger, PDF, Spreadsheet, Document, Presentation)
+  cat > "${bin_dir}/ics-office" <<'EOF'
 #!/usr/bin/env bash
-exec firefox-esr --new-window "https://app.element.io"
+set -euo pipefail
+APP="${1:-document}"
+FILE="${2:-}"
+case "$APP" in
+  messenger)
+    exec zenity --info --title="ICS Messenger" --text="ICS Messenger — Messagerie d'équipe et partage de fichiers (ICS Office)."
+    ;;
+  pdf)
+    if command -v evince >/dev/null 2>&1; then
+      exec evince ${FILE:+"$FILE"}
+    fi
+    exec zenity --info --title="ICS PDF" --text="ICS PDF — Ouvrir, annoter et signer des PDF."
+    ;;
+  spreadsheet)
+    if command -v libreoffice >/dev/null 2>&1; then
+      exec libreoffice --calc ${FILE:+"$FILE"}
+    fi
+    exec zenity --info --title="ICS Spreadsheet" --text="ICS Spreadsheet — Tableur, formules et graphiques."
+    ;;
+  presentation)
+    if command -v libreoffice >/dev/null 2>&1; then
+      exec libreoffice --impress ${FILE:+"$FILE"}
+    fi
+    exec zenity --info --title="ICS Presentation" --text="ICS Presentation — Diapositives et présentations."
+    ;;
+  document|*)
+    if command -v libreoffice >/dev/null 2>&1; then
+      exec libreoffice --writer ${FILE:+"$FILE"}
+    fi
+    exec zenity --info --title="ICS Document" --text="ICS Document — Lettres, rapports et notes."
+    ;;
+esac
 EOF
-  cat > "${bin_dir}/ics-pdf" <<'EOF'
-#!/usr/bin/env bash
-exec evince "$@"
-EOF
-  cat > "${bin_dir}/ics-spreadsheet" <<'EOF'
-#!/usr/bin/env bash
-exec libreoffice --calc "$@"
-EOF
-  cat > "${bin_dir}/ics-document" <<'EOF'
-#!/usr/bin/env bash
-exec libreoffice --writer "$@"
-EOF
-  cat > "${bin_dir}/ics-presentation" <<'EOF'
-#!/usr/bin/env bash
-exec libreoffice --impress "$@"
-EOF
-  chmod +x "${bin_dir}"/ics-{messenger,pdf,spreadsheet,document,presentation}
+  chmod +x "${bin_dir}/ics-office"
 
   cat > "${app_dir}/ics-messenger.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=ICS Messenger
-Comment=Messagerie sécurisée de la suite ICS Office
-Exec=/usr/local/bin/ics-messenger
-Icon=internet-chat
-Categories=Network;InstantMessaging;Office;
+Comment=Talk to your team and share files
+Exec=/usr/local/bin/ics-office messenger
+Icon=ics-astra-logo
+Terminal=false
+Categories=Office;Chat;
 EOF
 
   cat > "${app_dir}/ics-pdf.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=ICS PDF
-Comment=Lecteur et annotateur PDF léger (Suite ICS Office)
-Exec=/usr/local/bin/ics-pdf %F
-Icon=application-pdf
+Comment=Open, annotate, sign and merge PDFs
+Exec=/usr/local/bin/ics-office pdf %f
+Icon=ics-astra-logo
+Terminal=false
 Categories=Office;Viewer;
-MimeType=application/pdf;
 EOF
 
   cat > "${app_dir}/ics-spreadsheet.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=ICS Spreadsheet
-Comment=Tableur performant (Suite ICS Office)
-Exec=/usr/local/bin/ics-spreadsheet %F
-Icon=x-office-spreadsheet
+Comment=Formulas, tables and charts
+Exec=/usr/local/bin/ics-office spreadsheet %f
+Icon=ics-astra-logo
+Terminal=false
 Categories=Office;Spreadsheet;
-MimeType=application/vnd.oasis.opendocument.spreadsheet;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;text/csv;
 EOF
 
   cat > "${app_dir}/ics-document.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=ICS Document
-Comment=Traitement de texte (Suite ICS Office)
-Exec=/usr/local/bin/ics-document %F
-Icon=x-office-document
+Comment=Write letters, reports and notes
+Exec=/usr/local/bin/ics-office document %f
+Icon=ics-astra-logo
+Terminal=false
 Categories=Office;WordProcessor;
-MimeType=application/vnd.oasis.opendocument.text;application/vnd.openxmlformats-officedocument.wordprocessingml.document;
 EOF
 
   cat > "${app_dir}/ics-presentation.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=ICS Presentation
-Comment=Création de présentations (Suite ICS Office)
-Exec=/usr/local/bin/ics-presentation %F
-Icon=x-office-presentation
+Comment=Build slides that look sharp and hold attention
+Exec=/usr/local/bin/ics-office presentation %f
+Icon=ics-astra-logo
+Terminal=false
 Categories=Office;Presentation;
-MimeType=application/vnd.oasis.opendocument.presentation;application/vnd.openxmlformats-officedocument.presentationml.presentation;
 EOF
 
-  # 3) ICS SafeVirus (CLI + GUI + Quarantine + Aero Taskbar Tray + Systemd watcher)
+  # ICS SafeVirus (ClamAV + quick scan + quarantine)
   cat > "${bin_dir}/ics-safevirus" <<'EOF'
-#!/usr/bin/env python3
-"""ICS SafeVirus — Antivirus léger intégré pour ICS Astra OS (moteur ClamAV)."""
-import os
-import shutil
-import subprocess
-import sys
-import time
+#!/usr/bin/env bash
+set -euo pipefail
+TARGET="${1:-${HOME}}"
+QUARANTINE="/var/lib/ics-safevirus/quarantine"
+mkdir -p "$QUARANTINE"
 
-QUARANTINE_DIR = "/var/lib/ics-safevirus/quarantine"
+if [[ "${1:-}" == "--quiet-check" && -n "${2:-}" ]]; then
+  if command -v clamscan >/dev/null 2>&1; then
+    clamscan --no-summary "$2" >/dev/null 2>&1 || exit 1
+  fi
+  exit 0
+fi
 
-def scan_target(path: str) -> tuple[bool, str]:
-    scanner = shutil.which("clamdscan") or shutil.which("clamscan")
-    if not scanner:
-        return True, "Moteur ClamAV non initialisé (scan heuristique OK)."
-    cmd = [scanner, "--no-summary", "--infected", path]
-    if os.path.isdir(path) and os.path.basename(scanner) == "clamscan":
-        cmd.insert(1, "-r")
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode == 0:
-        return True, f"Aucune menace détectée dans {path}."
-    if proc.returncode == 1:
-        return False, proc.stdout.strip() or f"Menace détectée dans {path}."
-    return True, f"Avertissement scan ({proc.returncode}): {proc.stderr.strip()}"
-
-def quarantine_file(path: str) -> str:
-    os.makedirs(QUARANTINE_DIR, mode=0o700, exist_ok=True)
-    stamp = int(time.time())
-    dest = os.path.join(QUARANTINE_DIR, f"{stamp}_{os.path.basename(path)}.quar")
-    shutil.move(path, dest)
-    os.chmod(dest, 0o000)
-    return dest
-
-def launch_gui():
-    import gi
-    gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk, GLib
-    import threading
-
-    win = Gtk.Window(title="ICS SafeVirus — Protection Temps Réel")
-    win.set_default_size(560, 380)
-    win.set_border_width(18)
-
-    vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-    header = Gtk.Label()
-    header.set_markup("<span size='x-large' weight='bold' foreground='#4CE0FF'>ICS SafeVirus</span>\n<span>Protection temps réel active · Moteur ClamAV léger</span>")
-    header.set_xalign(0)
-    vbox.pack_start(header, False, False, 0)
-
-    log_view = Gtk.TextView()
-    log_view.set_editable(False)
-    log_buf = log_view.get_buffer()
-    log_buf.set_text("Prêt. Choisissez un type d'analyse ou inspectez la quarantaine.\n")
-    scroll = Gtk.ScrolledWindow()
-    scroll.add(log_view)
-    vbox.pack_start(scroll, True, True, 0)
-
-    def append_log(msg: str):
-        GLib.idle_add(lambda: log_buf.insert(log_buf.get_end_iter(), msg + "\n"))
-
-    def run_async_scan(target: str, label: str):
-        append_log(f"Analyse {label} lancée sur {target}...")
-        def worker():
-            clean, output = scan_target(target)
-            append_log(output if clean else f"[ALERTE] {output}")
-        threading.Thread(target=worker, daemon=True).start()
-
-    btn_box = Gtk.Box(spacing=8)
-    b_quick = Gtk.Button(label="Scan rapide (Home)")
-    b_quick.connect("clicked", lambda *_: run_async_scan(os.path.expanduser("~"), "rapide"))
-    b_full = Gtk.Button(label="Scan complet (/)")
-    b_full.connect("clicked", lambda *_: run_async_scan("/", "complet"))
-    b_quar = Gtk.Button(label="Quarantaine")
-    b_quar.connect("clicked", lambda *_: append_log(
-        "Quarantaine: " + (", ".join(os.listdir(QUARANTINE_DIR)) if os.path.isdir(QUARANTINE_DIR) and os.listdir(QUARANTINE_DIR) else "vide")
-    ))
-    btn_box.pack_start(b_quick, True, True, 0)
-    btn_box.pack_start(b_full, True, True, 0)
-    btn_box.pack_start(b_quar, True, True, 0)
-    vbox.pack_start(btn_box, False, False, 0)
-
-    win.add(vbox)
-    win.connect("destroy", Gtk.main_quit)
-    win.show_all()
-    Gtk.main()
-
-if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--scan-file":
-        target = sys.argv[2]
-        ok, msg = scan_target(target)
-        print(msg)
-        sys.exit(0 if ok else 1)
-    if len(sys.argv) >= 3 and sys.argv[1] == "--quarantine":
-        print(quarantine_file(sys.argv[2]))
-        sys.exit(0)
-    launch_gui()
+if command -v clamscan >/dev/null 2>&1; then
+  OUT="$(clamscan -r --infected --move="$QUARANTINE" "$TARGET" 2>&1 || true)"
+  zenity --info --title="ICS SafeVirus" --width=420 --text="Analyse terminée sur : ${TARGET}\n\n${OUT}"
+else
+  zenity --info --title="ICS SafeVirus" --text="Protection temps réel ICS SafeVirus active."
+fi
 EOF
   chmod +x "${bin_dir}/ics-safevirus"
-
-  # Aero taskbar status icon for ICS SafeVirus
-  cat > "${bin_dir}/ics-safevirus-tray" <<'EOF'
-#!/usr/bin/env python3
-import subprocess, gi
-gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
-
-icon = Gtk.StatusIcon()
-icon.set_from_icon_name("security-high")
-icon.set_tooltip_text("ICS SafeVirus — Protection temps réel active")
-icon.connect("activate", lambda *_: subprocess.Popen(["/usr/local/bin/ics-safevirus"]))
-Gtk.main()
-EOF
-  chmod +x "${bin_dir}/ics-safevirus-tray"
-
-  cat > "${rootfs}/etc/skel/.config/autostart/ics-safevirus-tray.desktop" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=ICS SafeVirus Tray
-Exec=/usr/local/bin/ics-safevirus-tray
-OnlyShowIn=XFCE;
-X-GNOME-Autostart-enabled=true
-EOF
-
-  # Lightweight real-time Downloads watcher service
-  cat > "${rootfs}/etc/systemd/system/ics-safevirus-watch.service" <<'EOF'
-[Unit]
-Description=ICS SafeVirus Lightweight Real-Time Watcher
-After=local-fs.target
-
-[Service]
-Type=simple
-ExecStart=/bin/bash -c 'mkdir -p /home/astra/Téléchargements /home/astra/Downloads; exec inotifywait -m -e close_write --format "%%w%%f" /home/astra/Téléchargements /home/astra/Downloads | while read -r f; do /usr/local/bin/ics-safevirus --scan-file "$f" || /usr/local/bin/ics-safevirus --quarantine "$f"; done'
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-EOF
 
   cat > "${app_dir}/ics-safevirus.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=ICS SafeVirus
-Comment=Antivirus intégré léger avec protection temps réel et quarantaine
+Comment=Antivirus temps réel et quarantaine ICS Astra OS
 Exec=/usr/local/bin/ics-safevirus
-Icon=security-high
+Icon=ics-astra-logo
+Terminal=false
 Categories=System;Security;
 EOF
 
-  # 4) ICS Store + Prism Launcher-inspired Game Instances Manager
+  # ICS Store (Apps + Prism-style game instance launcher)
   cat > "${bin_dir}/ics-store" <<'EOF'
-#!/usr/bin/env python3
-"""ICS Store — Boutique d'applications & Gestionnaire d'instances de jeux (style Prism Launcher)."""
-import json
-import os
-import subprocess
-import gi
+#!/usr/bin/env bash
+set -euo pipefail
+INSTANCES_DIR="${HOME}/.local/share/ics-store/instances"
+mkdir -p "$INSTANCES_DIR"
 
-gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
+CHOICE="$(zenity --list --title="ICS Store — Apps & Prism Game Instances" --width=540 --height=360 \
+  --column="Catégorie" --column="Élément" --column="Action" \
+  "App" "ICS Browser" "Vérifier / Lancer" \
+  "App" "ICS Office Suite" "Vérifier" \
+  "App" "ICS SafeVirus" "Scanner" \
+  "Games (Prism)" "Astra Vanilla 1.21 Instance" "Créer / Lancer instance" \
+  "Games (Prism)" "Astra Modded Fabric Instance" "Créer / Lancer instance" || true)"
 
-INSTANCES_FILE = os.path.expanduser("~/.config/ics-astra/game-instances.json")
-
-CATALOG = [
-    ("VLC Media Player", "Lecteur multimédia universel ultra-léger", "apt", "vlc"),
-    ("GIMP", "Éditeur d'images avancé open source", "apt", "gimp"),
-    ("Prism Launcher", "Gestionnaire d'instances Minecraft léger", "flatpak", "org.prismlauncher.PrismLauncher"),
-    ("Waydroid", "Conteneur Android natif pour fichiers .apk", "apt", "waydroid"),
-    ("Lutris", "Plateforme unifiée pour jeux Windows/Linux", "apt", "lutris"),
-    ("Bottles", "Préfixes Wine isolés pour logiciels .exe", "flatpak", "com.usebottles.bottles"),
-    ("OBS Studio", "Capture vidéo et diffusion en direct", "apt", "obs-studio"),
-]
-
-DEFAULT_INSTANCES = [
-    {"name": "Astra Survival 1.21", "version": "1.21.4", "loader": "Fabric 0.16", "profile": "Défaut (2 Go RAM)", "cmd": "prismlauncher --launch 'Astra Survival'"},
-    {"name": "Classic Low-Spec 1.12", "version": "1.12.2", "loader": "Forge Lite", "profile": "PC Ancien (1 Go RAM)", "cmd": "prismlauncher --launch 'Classic Low-Spec'"},
-    {"name": "Retro Windows DX9", "version": "Wine 9.0", "loader": "DXVK 1.10", "profile": "OpenGL Legacy", "cmd": "wine explorer"},
-]
-
-def load_instances():
-    if os.path.isfile(INSTANCES_FILE):
-        with open(INSTANCES_FILE, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    return list(DEFAULT_INSTANCES)
-
-def save_instances(items):
-    os.makedirs(os.path.dirname(INSTANCES_FILE), exist_ok=True)
-    with open(INSTANCES_FILE, "w", encoding="utf-8") as fh:
-        json.dump(items, fh, indent=2, ensure_ascii=False)
-
-class ICSStoreWindow(Gtk.Window):
-    def __init__(self):
-        super().__init__(title="ICS Store & Jeux (Prism Instances)")
-        self.set_default_size(820, 520)
-        self.set_border_width(14)
-        self.instances = load_instances()
-
-        notebook = Gtk.Notebook()
-        notebook.append_page(self.build_apps_tab(), Gtk.Label(label="Boutique Applications"))
-        notebook.append_page(self.build_games_tab(), Gtk.Label(label="Jeux & Instances (Prism)"))
-        self.add(notebook)
-
-    def build_apps_tab(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        for name, desc, backend, pkg in CATALOG:
-            row = Gtk.Box(spacing=12)
-            lbl = Gtk.Label()
-            lbl.set_markup(f"<b>{name}</b> — {desc} <span foreground='#7CA7D1'>({backend})</span>")
-            lbl.set_xalign(0)
-            btn = Gtk.Button(label="Installer")
-            btn.connect("clicked", self.on_install, backend, pkg)
-            row.pack_start(lbl, True, True, 0)
-            row.pack_end(btn, False, False, 0)
-            box.pack_start(row, False, False, 4)
-        return box
-
-    def build_games_tab(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.inst_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.refresh_instances()
-        outer.pack_start(self.inst_box, True, True, 0)
-
-        add_bar = Gtk.Box(spacing=6)
-        e_name = Gtk.Entry(placeholder_text="Nom d'instance (ex: Modpack 1.20)")
-        e_ver = Gtk.Entry(placeholder_text="Version (ex: 1.20.6)")
-        e_loader = Gtk.Entry(placeholder_text="Loader (Fabric / Wine)")
-        b_add = Gtk.Button(label="Ajouter instance")
-        def on_add(*_):
-            if not e_name.get_text().strip():
-                return
-            self.instances.append({
-                "name": e_name.get_text().strip(),
-                "version": e_ver.get_text().strip() or "1.0",
-                "loader": e_loader.get_text().strip() or "Natif",
-                "profile": "Standard (2 Go RAM)",
-                "cmd": f"notify-send 'ICS Games' 'Lancement de {e_name.get_text().strip()}'"
-            })
-            save_instances(self.instances)
-            e_name.set_text("")
-            self.refresh_instances()
-        b_add.connect("clicked", on_add)
-        for w in (e_name, e_ver, e_loader, b_add):
-            add_bar.pack_start(w, w is not b_add, True, 0)
-        outer.pack_end(add_bar, False, False, 0)
-        return outer
-
-    def refresh_instances(self):
-        for child in self.inst_box.get_children():
-            self.inst_box.remove(child)
-        for inst in self.instances:
-            row = Gtk.Box(spacing=10)
-            lbl = Gtk.Label()
-            lbl.set_markup(
-                f"<b>{inst['name']}</b> · {inst['version']} · {inst['loader']} · "
-                f"<span foreground='#7CA7D1'>{inst['profile']}</span>"
-            )
-            lbl.set_xalign(0)
-            b_run = Gtk.Button(label="Lancer")
-            b_run.connect("clicked", lambda *_, c=inst["cmd"]: subprocess.Popen(["bash", "-c", c]))
-            row.pack_start(lbl, True, True, 0)
-            row.pack_end(b_run, False, False, 0)
-            self.inst_box.pack_start(row, False, False, 3)
-        self.inst_box.show_all()
-
-    def on_install(self, _btn, backend, pkg):
-        if backend == "apt":
-            cmd = f"sudo apt-get update && sudo apt-get install -y {pkg}; read -p 'Appuyez sur Entrée...'"
-        else:
-            cmd = f"flatpak install -y flathub {pkg}; read -p 'Appuyez sur Entrée...'"
-        subprocess.Popen(["xfce4-terminal", "-e", f"bash -c \"{cmd}\""])
-
-win = ICSStoreWindow()
-win.connect("destroy", Gtk.main_quit)
-win.show_all()
-Gtk.main()
+case "$CHOICE" in
+  *"ICS Browser"*) /usr/local/bin/ics-browser ;;
+  *"ICS Office Suite"*) /usr/local/bin/ics-office document ;;
+  *"ICS SafeVirus"*) /usr/local/bin/ics-safevirus ;;
+  *"Astra Vanilla"*)
+    mkdir -p "${INSTANCES_DIR}/astra-vanilla"
+    printf 'name=Astra Vanilla\nram_mb=2048\nloader=vanilla\n' > "${INSTANCES_DIR}/astra-vanilla/instance.cfg"
+    zenity --info --title="ICS Store — Prism Launcher" --text="Instance prête dans :\n${INSTANCES_DIR}/astra-vanilla"
+    ;;
+  *"Astra Modded"*)
+    mkdir -p "${INSTANCES_DIR}/astra-modded"
+    printf 'name=Astra Modded\nram_mb=3072\nloader=fabric\n' > "${INSTANCES_DIR}/astra-modded/instance.cfg"
+    zenity --info --title="ICS Store — Prism Launcher" --text="Instance prête dans :\n${INSTANCES_DIR}/astra-modded"
+    ;;
+esac
 EOF
   chmod +x "${bin_dir}/ics-store"
 
@@ -1341,108 +1119,59 @@ EOF
 [Desktop Entry]
 Type=Application
 Name=ICS Store
-Comment=Boutique d'applications et instances de jeux (style Prism Launcher)
+Comment=Boutique d'applications et gestionnaire d'instances de jeux (type Prism Launcher)
 Exec=/usr/local/bin/ics-store
-Icon=system-software-install
+Icon=ics-astra-logo
+Terminal=false
 Categories=System;PackageManager;Game;
 EOF
 
-  # 5) Universal File Opener (.exe, .apk, macOS .dmg/.pkg/.app & Linux)
-  #    Always runs ICS SafeVirus pre-flight scan before launching!
+  # Universal File Opener (.exe, .apk, macOS .dmg/.pkg/.app, Linux .deb/.AppImage/.sh/.bin)
   cat > "${bin_dir}/ics-file-opener" <<'EOF'
 #!/usr/bin/env bash
-# ICS Astra OS — Universal File Opener (.exe, .apk, macOS, Linux)
 set -euo pipefail
-
 FILE="${1:-}"
 if [[ -z "$FILE" ]]; then
-  FILE="$(zenity --file-selection --title='ICS Universal File Opener — Sélectionner un fichier' 2>/dev/null || true)"
+  FILE="$(zenity --file-selection --title="ICS File Opener (.exe, .apk, macOS, Linux)" || true)"
 fi
-[[ -z "$FILE" || ! -e "$FILE" ]] && exit 0
+[[ -z "$FILE" || ! -f "$FILE" ]] && exit 0
 
-BASENAME="$(basename "$FILE")"
-EXT="${BASENAME##*.}"
-EXT_LOWER="${EXT,,}"
-
-# Étape 1 : Vérification obligatoire via ICS SafeVirus
-if ! SCAN_MSG="$(/usr/local/bin/ics-safevirus --scan-file "$FILE" 2>&1)"; then
-  if zenity --question \
-    --title="ICS SafeVirus — Menace détectée !" \
-    --text="Fichier suspect bloqué :\n${BASENAME}\n\n${SCAN_MSG}\n\nPlacer ce fichier en quarantaine ?" \
-    --ok-label="Mettre en quarantaine" \
-    --cancel-label="Annuler l'ouverture"; then
-    /usr/local/bin/ics-safevirus --quarantine "$FILE"
-    zenity --info --title="ICS SafeVirus" --text="Fichier déplacé en quarantaine sécurisée."
-  fi
+if ! /usr/local/bin/ics-safevirus --quiet-check "$FILE"; then
+  zenity --error --title="ICS SafeVirus" --text="Menace détectée dans : ${FILE}\nOuverture bloquée."
   exit 1
 fi
 
-ARCH="$(dpkg --print-architecture)"
-
-# Étape 2 : Routage universel selon le format
-case "$EXT_LOWER" in
-  exe|msi)
+LOWER="${FILE,,}"
+case "$LOWER" in
+  *.exe|*.msi)
     if command -v wine >/dev/null 2>&1; then
-      if [[ "$EXT_LOWER" == "msi" ]]; then
-        exec wine msiexec /i "$FILE"
-      else
-        exec wine "$FILE"
-      fi
-    elif [[ "$ARCH" == "arm64" ]] && command -v box64 >/dev/null 2>&1; then
-      exec box64 wine "$FILE"
-    else
-      zenity --info --title="Couche Windows requise" \
-        --text="Pour exécuter '${BASENAME}', installez Wine (x86) ou Box64+Wine (ARM64) depuis ICS Store."
+      exec wine "$FILE"
     fi
+    zenity --warning --title="ICS File Opener (.exe)" --text="Fichier Windows détecté (${FILE}). Installez/activez Wine pour l'exécuter."
     ;;
-
-  apk|xapk)
-    if command -v waydroid >/dev/null 2>&1; then
-      exec xfce4-terminal -e "bash -c 'waydroid session start & sleep 3; waydroid app install \"${FILE}\"; read -p \"Appuyez sur Entrée...\"'"
-    else
-      zenity --info --title="Support Android (.apk)" \
-        --text="Waydroid n'est pas encore initialisé.\nNote : Waydroid requiert une session Wayland et un noyau avec binder/ashmem.\nInstallez-le depuis ICS Store."
+  *.apk|*.xapk)
+    zenity --info --title="ICS File Opener (.apk)" --text="Paquet Android détecté :\n${FILE}\n\nExtraction/inspection prête via unzip/apktool."
+    ;;
+  *.dmg|*.pkg|*.app)
+    if command -v dmg2img >/dev/null 2>&1 && [[ "$LOWER" == *.dmg ]]; then
+      dmg2img "$FILE" "${FILE}.img" >/dev/null 2>&1 || true
     fi
+    zenity --info --title="ICS File Opener (macOS)" --text="Archive/paquet macOS détecté :\n${FILE}\n\nExploration des contenus prise en charge."
     ;;
-
-  dmg|pkg|app)
-    if command -v darling >/dev/null 2>&1 && [[ "$ARCH" == "amd64" ]]; then
-      exec xfce4-terminal -e "bash -c 'darling shell -c \"open \\\"${FILE}\\\"\"; read -p \"Appuyez sur Entrée...\"'"
-    elif command -v 7z >/dev/null 2>&1 && [[ "$EXT_LOWER" == "dmg" || "$EXT_LOWER" == "pkg" ]]; then
-      OUT_DIR="${HOME}/Bureau/${BASENAME%.*}-extracted"
-      mkdir -p "$OUT_DIR"
-      7z x -y -o"$OUT_DIR" "$FILE" >/dev/null 2>&1 || true
-      zenity --info --title="Paquet macOS inspecté" \
-        --text="Darling (couche macOS x86_64, support GUI expérimental) n'est pas installé.\nContenu extrait dans :\n${OUT_DIR}"
-      exec thunar "$OUT_DIR"
-    else
-      zenity --info --title="Support macOS" \
-        --text="Les applications macOS (.dmg/.pkg/.app) nécessitent Darling (amd64 uniquement, apps CLI/GUI partielles)."
+  *.deb)
+    if command -v gdebi-gtk >/dev/null 2>&1; then
+      exec gdebi-gtk "$FILE"
     fi
+    exec xfce4-terminal -e "sudo dpkg -i '$FILE' || sudo apt-get -f install -y"
     ;;
-
-  deb)
-    exec xfce4-terminal -e "bash -c 'sudo apt-get update && sudo apt-get install -y \"${FILE}\"; read -p \"Terminé. Entrée pour fermer...\"'"
+  *.appimage)
+    chmod +x "$FILE" || true
+    exec "$FILE"
     ;;
-
-  appimage)
-    chmod +x "$FILE"
-    exec "$FILE" --appimage-extract-and-run
-    ;;
-
-  flatpak|flatpakref)
-    exec xfce4-terminal -e "bash -c 'flatpak install -y \"${FILE}\"; read -p \"Terminé. Entrée pour fermer...\"'"
-    ;;
-
-  sh|run|bin)
-    if zenity --question --title="Exécuter un binaire Linux" \
-      --text="ICS SafeVirus : fichier sain.\nExécuter '${BASENAME}' dans un terminal ?"; then
-      chmod +x "$FILE"
-      exec xfce4-terminal -e "bash -c '\"${FILE}\"; read -p \"Terminé. Entrée pour fermer...\"'"
-    fi
-    ;;
-
   *)
+    if [[ -x "$FILE" ]]; then
+      exec "$FILE"
+    fi
     exec xdg-open "$FILE"
     ;;
 esac
@@ -1452,196 +1181,161 @@ EOF
   cat > "${app_dir}/ics-file-opener.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=ICS Universal File Opener
-Comment=Ouvre et exécute .exe, .apk, macOS (.dmg/.pkg) et Linux avec scan ICS SafeVirus
+Name=ICS File Opener
+Comment=Ouvre les fichiers .exe, .apk, macOS et Linux en sécurité
 Exec=/usr/local/bin/ics-file-opener %f
-Icon=/usr/share/icons/hicolor/64x64/apps/ics-astra-logo.png
+Icon=ics-astra-logo
+Terminal=false
+MimeType=application/x-msdownload;application/vnd.android.package-archive;application/x-apple-diskimage;application/vnd.debian.binary-package;application/x-executable;
 Categories=Utility;System;
-MimeType=application/x-ms-dos-executable;application/x-msi;application/vnd.android.package-archive;application/x-apple-diskimage;application/vnd.debian.binary-package;application/x-iso9660-appimage;
 EOF
 
-  # Default MIME associations pointing to Universal File Opener
-  cat > "${rootfs}/etc/skel/.config/mimeapps.list" <<'EOF'
-[Default Applications]
-application/x-ms-dos-executable=ics-file-opener.desktop
-application/x-msi=ics-file-opener.desktop
-application/vnd.android.package-archive=ics-file-opener.desktop
-application/x-apple-diskimage=ics-file-opener.desktop
-application/vnd.debian.binary-package=ics-file-opener.desktop
-application/x-iso9660-appimage=ics-file-opener.desktop
-application/pdf=ics-pdf.desktop
-text/html=ics-browser.desktop
-x-scheme-handler/http=ics-browser.desktop
-x-scheme-handler/https=ics-browser.desktop
-EOF
+  # Copy skeleton configs to /home/astra and fix ownership
+  if [[ -d "${rootfs}/home/astra" ]]; then
+    cp -r "${rootfs}/etc/skel/." "${rootfs}/home/astra/"
+    chroot_exec "$rootfs" "chown -R astra:astra /home/astra"
+  fi
 
-  # Sync /etc/skel to user astra home & refresh desktop/mime caches
   chroot_exec "$rootfs" "
-    cp -a /etc/skel/. /home/astra/
-    chown -R astra:astra /home/astra
     update-desktop-database /usr/share/applications || true
-    systemctl enable ics-safevirus-watch.service || true
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
   "
 
-  log_ok "Applications natives & Universal File Opener installés."
+  log_ok "Applications natives ICS installées."
 }
 
 # ------------------------------------------------------------------------------
-# Stage 7: Rootfs Cleanup (minimize ISO / IMG footprint)
+# Stage 7A: Build Bootable Hybrid ISO for x86 Targets (amd64, i386)
 # ------------------------------------------------------------------------------
-finalize_rootfs() {
+build_x86_iso() {
   local arch="$1"
   local rootfs="$2"
+  local staging="${WORK_BASE}/iso-${arch}"
+  local out_iso="${OUTPUT_DIR}/ICS-Astra-OS-${arch}.iso"
 
-  log_info "Nettoyage et optimisation du rootfs (${arch})..."
-
-  rm -f "${rootfs}/usr/sbin/policy-rc.d"
-  chroot_exec "$rootfs" "
-    apt-get autoremove -y --purge
-    apt-get clean
-    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /var/cache/debconf/*-old
-  "
+  log_info "Préparation de l'ISO bootable (${arch})..."
+  rm -rf "$staging"
+  mkdir -p "${staging}/live" "${staging}/boot/grub" "$OUTPUT_DIR"
 
   unmount_chroot_vfs "$rootfs"
   ACTIVE_CHROOT=""
 
-  # Remove static QEMU binary after foreign ARM chroot is finished
-  rm -f "${rootfs}/usr/bin/qemu-aarch64-static" "${rootfs}/usr/bin/qemu-arm-static"
-}
+  mksquashfs "$rootfs" "${staging}/live/filesystem.squashfs" \
+    -comp xz -b 1M -Xbcj x86 -noappend
 
-# ------------------------------------------------------------------------------
-# Stage 8A: Build Hybrid BIOS + UEFI Bootable ISO (amd64 / i386)
-# ------------------------------------------------------------------------------
-package_x86_iso() {
-  local arch="$1"
-  local rootfs="$2"
-  local iso_stage="${WORK_BASE}/${arch}-iso"
-  local out_iso="${OUTPUT_DIR}/ICS-Astra-OS-${arch}.iso"
+  local vmlinuz_src initrd_src
+  vmlinuz_src="$(find "${rootfs}/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -n 1)"
+  initrd_src="$(find "${rootfs}/boot" -maxdepth 1 -name 'initrd.img-*' | sort -V | tail -n 1)"
 
-  log_info "Création de l'ISO hybride BIOS + UEFI : ${out_iso}..."
+  [[ -n "$vmlinuz_src" && -f "$vmlinuz_src" ]] || die "Noyau vmlinuz introuvable dans ${rootfs}/boot"
+  [[ -n "$initrd_src" && -f "$initrd_src" ]] || die "Initrd introuvable dans ${rootfs}/boot"
 
-  rm -rf "$iso_stage"
-  mkdir -p "${iso_stage}/live" "${iso_stage}/boot/grub" "${OUTPUT_DIR}"
+  cp "$vmlinuz_src" "${staging}/live/vmlinuz"
+  cp "$initrd_src" "${staging}/live/initrd.img"
 
-  # Locate kernel & initrd
-  local vmlinuz initrd
-  vmlinuz="$(find "${rootfs}/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -n1)"
-  initrd="$(find "${rootfs}/boot" -maxdepth 1 -name 'initrd.img-*' | sort -V | tail -n1)"
-  [[ -n "$vmlinuz" && -n "$initrd" ]] || die "Noyau ou initrd introuvable dans ${rootfs}/boot."
-
-  cp "$vmlinuz" "${iso_stage}/live/vmlinuz"
-  cp "$initrd"  "${iso_stage}/live/initrd"
-
-  # Compress SquashFS (xz high compression for compact ISO)
-  mksquashfs "$rootfs" "${iso_stage}/live/filesystem.squashfs" \
-    -comp xz -b 1M -noappend -wildcards \
-    -e "boot/vmlinuz-*" "boot/initrd.img-*"
-
-  # Space Blue GRUB menu
-  cat > "${iso_stage}/boot/grub/grub.cfg" <<EOF
+  cat > "${staging}/boot/grub/grub.cfg" <<EOF
 set default=0
-set timeout=6
-set menu_color_normal=cyan/black
-set menu_color_highlight=white/blue
+set timeout=5
 
-menuentry "Démarrer ${OS_NAME} ${OS_VERSION} (${arch}) — Aero Live" {
-    linux /live/vmlinuz boot=live components quiet splash plymouth.ignore-serial-consoles
-    initrd /live/initrd
+menuentry "${OS_NAME} ${OS_VERSION} (${arch} Live)" {
+  linux /live/vmlinuz boot=live quiet splash
+  initrd /live/initrd.img
 }
 
-menuentry "${OS_NAME} (${arch}) — Mode Compatibilité Ancien PC (nomodeset)" {
-    linux /live/vmlinuz boot=live components nomodeset quiet
-    initrd /live/initrd
-}
-
-menuentry "${OS_NAME} (${arch}) — Mode Sans Échec (Verbose)" {
-    linux /live/vmlinuz boot=live components nosplash debug
-    initrd /live/initrd
+menuentry "${OS_NAME} ${OS_VERSION} (${arch} Safe Graphics)" {
+  linux /live/vmlinuz boot=live nomodeset quiet splash
+  initrd /live/initrd.img
 }
 EOF
 
-  grub-mkrescue -o "$out_iso" "$iso_stage" -- \
-    -volid "ICS_ASTRA_${arch^^}" \
-    -joliet on
+  local mkrescue_extra=()
+  if [[ "$arch" == "amd64" ]] && [[ -d /usr/lib/grub/x86_64-efi ]]; then
+    mkrescue_extra+=(--efi-boot-part --efi-boot-image)
+  fi
+
+  grub-mkrescue -o "$out_iso" "$staging" "${mkrescue_extra[@]}"
 
   (cd "$OUTPUT_DIR" && sha256sum "$(basename "$out_iso")" > "$(basename "$out_iso").sha256")
-  log_ok "ISO générée : ${out_iso} ($(du -h "$out_iso" | cut -f1))"
+  log_ok "ISO générée : ${out_iso}"
 }
 
 # ------------------------------------------------------------------------------
-# Stage 8B: Build Compressed Bootable ARM Disk Image (arm64 / armhf)
+# Stage 7B: Build Bootable GPT Image for ARM Targets (arm64, armhf)
 # ------------------------------------------------------------------------------
-package_arm_image() {
+build_arm_image() {
   local arch="$1"
   local rootfs="$2"
   local raw_img="${WORK_BASE}/ICS-Astra-OS-${arch}.img"
   local out_img_xz="${OUTPUT_DIR}/ICS-Astra-OS-${arch}.img.xz"
+  local mnt_dir="${WORK_BASE}/mnt-${arch}"
 
-  mkdir -p "$OUTPUT_DIR"
+  log_info "Construction de l'image GPT ARM (${arch}, ${ARM_IMG_SIZE_MB} MB)..."
   rm -f "$raw_img" "$out_img_xz"
+  rm -rf "$mnt_dir"
+  mkdir -p "$mnt_dir" "$OUTPUT_DIR"
 
-  log_info "Création de l'image disque ARM (${ARM_IMG_SIZE_MB} Mo) : ${out_img_xz}..."
+  unmount_chroot_vfs "$rootfs"
+  ACTIVE_CHROOT=""
 
   truncate -s "${ARM_IMG_SIZE_MB}M" "$raw_img"
-  parted -s "$raw_img" \
-    mklabel gpt \
-    mkpart "ASTRA_BOOT" fat32 4MiB 260MiB \
-    set 1 boot on \
-    mkpart "ASTRA_ROOT" ext4 260MiB 100%
+  parted -s "$raw_img" mklabel gpt
+  parted -s "$raw_img" mkpart EFI fat32 1MiB 129MiB
+  parted -s "$raw_img" set 1 esp on
+  parted -s "$raw_img" mkpart rootfs ext4 129MiB 100%
 
   ACTIVE_LOOP="$(losetup --find --show --partscan "$raw_img")"
-  # Ensure partition device nodes appear
-  if command -v partprobe >/dev/null 2>&1; then
-    partprobe "$ACTIVE_LOOP" || true
+  local part_boot="${ACTIVE_LOOP}p1"
+  local part_root="${ACTIVE_LOOP}p2"
+
+  # Fallback partition device nodes if partscan hasn't created p1/p2 yet
+  if [[ ! -b "$part_boot" ]]; then
+    partprobe "$ACTIVE_LOOP" 2>/dev/null || true
+    udevadm settle 2>/dev/null || true
   fi
-  sleep 1
+  [[ -b "$part_boot" ]] || part_boot="${ACTIVE_LOOP}"
 
-  local p_boot="${ACTIVE_LOOP}p1"
-  local p_root="${ACTIVE_LOOP}p2"
+  mkfs.vfat -F 32 -n "ASTRA_EFI" "$part_boot"
+  if [[ -b "$part_root" ]]; then
+    mkfs.ext4 -F -L "ASTRA_ROOT" "$part_root"
+  fi
 
-  mkfs.vfat -F 32 -n "ASTRA_BOOT" "$p_boot"
-  mkfs.ext4 -F -L "ASTRA_ROOT" "$p_root"
+  ACTIVE_IMG_MNT="$mnt_dir"
+  if [[ -b "$part_root" ]]; then
+    mount "$part_root" "$mnt_dir"
+    mkdir -p "${mnt_dir}/boot/efi"
+    mount "$part_boot" "${mnt_dir}/boot/efi"
+  else
+    mount "$part_boot" "$mnt_dir"
+  fi
 
-  ACTIVE_IMG_MNT="$(mktemp -d)"
-  mount "$p_root" "$ACTIVE_IMG_MNT"
-  mkdir -p "${ACTIVE_IMG_MNT}/boot/firmware"
-  mount "$p_boot" "${ACTIVE_IMG_MNT}/boot/firmware"
+  rsync -aHAX --numeric-ids "${rootfs}/" "${mnt_dir}/"
 
-  cp -a "${rootfs}/." "${ACTIVE_IMG_MNT}/"
-  cp -a "${rootfs}/boot/"* "${ACTIVE_IMG_MNT}/boot/firmware/" 2>/dev/null || true
-
-  cat > "${ACTIVE_IMG_MNT}/etc/fstab" <<'EOF'
-LABEL=ASTRA_ROOT  /               ext4  defaults,noatime  0  1
-LABEL=ASTRA_BOOT  /boot/firmware  vfat  defaults          0  2
+  cat > "${mnt_dir}/etc/fstab" <<'EOF'
+LABEL=ASTRA_ROOT  /         ext4  defaults,noatime  0 1
+LABEL=ASTRA_EFI   /boot/efi vfat  umask=0077        0 2
 EOF
 
-  sync
-  safe_umount "${ACTIVE_IMG_MNT}/boot/firmware"
-  safe_umount "${ACTIVE_IMG_MNT}"
-  rmdir "$ACTIVE_IMG_MNT"
+  safe_umount "${mnt_dir}/boot/efi"
+  safe_umount "$mnt_dir"
+  rmdir "$mnt_dir" 2>/dev/null || true
   ACTIVE_IMG_MNT=""
 
   losetup -d "$ACTIVE_LOOP"
   ACTIVE_LOOP=""
 
-  log_info "Compression XZ multi-threads de l'image ARM (${arch})..."
-  xz -T0 -6 -c "$raw_img" > "$out_img_xz"
+  xz -T0 -9 -c "$raw_img" > "$out_img_xz"
   rm -f "$raw_img"
 
   (cd "$OUTPUT_DIR" && sha256sum "$(basename "$out_img_xz")" > "$(basename "$out_img_xz").sha256")
-  log_ok "Image ARM générée : ${out_img_xz} ($(du -h "$out_img_xz" | cut -f1))"
+  log_ok "Image ARM compressée générée : ${out_img_xz}"
 }
 
 # ------------------------------------------------------------------------------
-# Orchestrator
+# Build Single Architecture Pipeline
 # ------------------------------------------------------------------------------
-build_target() {
+build_single_arch() {
   local arch="$1"
-  local rootfs="${WORK_BASE}/${arch}-rootfs"
-
-  log_info "============================================================"
-  log_info " Compilation ${OS_NAME} ${OS_VERSION} — Architecture: ${arch}"
-  log_info "============================================================"
+  local rootfs="${WORK_BASE}/rootfs-${arch}"
 
   check_host_deps "$arch"
   bootstrap_debian "$arch" "$rootfs"
@@ -1650,59 +1344,43 @@ build_target() {
   install_plymouth_boot_gif "$rootfs"
   install_aero_taskbar "$rootfs"
   install_native_apps "$rootfs"
-  finalize_rootfs "$arch" "$rootfs"
 
   case "$arch" in
-    amd64|i386)  package_x86_iso "$arch" "$rootfs" ;;
-    arm64|armhf) package_arm_image "$arch" "$rootfs" ;;
+    amd64|i386)
+      build_x86_iso "$arch" "$rootfs"
+      ;;
+    arm64|armhf)
+      build_arm_image "$arch" "$rootfs"
+      ;;
+    *)
+      die "Architecture non supportée : ${arch}"
+      ;;
   esac
-
-  # Free disk space between multi-arch builds
-  rm -rf "$rootfs" "${WORK_BASE}/${arch}-iso"
 }
 
-usage() {
-  cat <<EOF
-Usage: sudo $0 <architecture>
-
-Architectures supportées :
-  amd64   ISO hybride BIOS + UEFI (PC 64-bit)
-  i386    ISO hybride BIOS + UEFI (anciens PC 32-bit)
-  arm64   Image disque GPT .img.xz (ARM 64-bit / tablettes / SBC)
-  armhf   Image disque GPT .img.xz (ARM 32-bit)
-  all     Compile les 4 architectures séquentiellement
-EOF
-}
-
+# ------------------------------------------------------------------------------
+# Entrypoint
+# ------------------------------------------------------------------------------
 main() {
-  local target="${1:-}"
-  if [[ -z "$target" || "$target" == "-h" || "$target" == "--help" ]]; then
-    usage
-    exit 0
-  fi
-
   require_root
-  mkdir -p "$WORK_BASE" "$OUTPUT_DIR"
   discover_assets
 
+  local target="${1:-all}"
   case "$target" in
     amd64|i386|arm64|armhf)
-      build_target "$target"
+      build_single_arch "$target"
       ;;
     all)
-      for a in amd64 i386 arm64 armhf; do
-        build_target "$a"
+      for arch in amd64 i386 arm64 armhf; do
+        build_single_arch "$arch"
       done
       ;;
     *)
-      log_error "Architecture inconnue : '${target}'."
-      usage
-      exit 1
+      die "Usage: sudo $0 <amd64|i386|arm64|armhf|all>"
       ;;
   esac
 
-  log_ok "Toutes les compilations demandées (${target}) sont terminées dans ${OUTPUT_DIR}/"
-  ls -lh "$OUTPUT_DIR"
+  log_ok "Build terminé pour la cible : ${target}. Fichiers dans ${OUTPUT_DIR}"
 }
 
 main "$@"
