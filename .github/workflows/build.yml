@@ -87,10 +87,10 @@ jobs:
             mtools \
             dosfstools \
             parted \
+            rsync \
             grub-common \
             grub-pc-bin \
             grub-efi-amd64-bin \
-            grub-efi-ia32-bin \
             squashfs-tools \
             imagemagick \
             librsvg2-bin \
@@ -98,6 +98,7 @@ jobs:
             xz-utils \
             ca-certificates \
             curl
+          sudo apt-get install -y --no-install-recommends grub-efi-ia32-bin || true
 
       - name: Activer QEMU binfmt pour les architectures ARM
         if: matrix.arch == 'arm64' || matrix.arch == 'armhf'
@@ -118,9 +119,10 @@ jobs:
 
       - name: Compiler ICS Astra OS (${{ matrix.arch }})
         env:
-          OS_VERSION: ${{ inputs.os_version || '1.0.0' }}
+          RAW_OS_VERSION: ${{ inputs.os_version }}
           DEBIAN_RELEASE: bookworm
         run: |
+          export OS_VERSION="${RAW_OS_VERSION:-1.0.0}"
           chmod +x build-os.sh
           sudo -E ./build-os.sh "${{ matrix.arch }}"
 
@@ -144,9 +146,6 @@ jobs:
         with:
           name: ICS-Astra-OS-${{ matrix.arch }}
           path: |
-            dist-images/ICS-Astra-OS-${{ matrix.arch }}.iso
-            dist-images/ICS-Astra-OS-${{ matrix.arch }}.iso.sha256
-            dist-images/ICS-Astra-OS-${{ matrix.arch }}.img.xz
-            dist-images/ICS-Astra-OS-${{ matrix.arch }}.img.xz.sha256
+            dist-images/ICS-Astra-OS-${{ matrix.arch }}.*
           if-no-files-found: error
           retention-days: 14
