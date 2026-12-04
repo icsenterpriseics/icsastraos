@@ -1,0 +1,152 @@
+name: Build ICS Astra OS
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Architecture cible à compiler"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - amd64
+          - i386
+          - arm64
+          - armhf
+      os_version:
+        description: "Numéro de version ICS Astra OS"
+        required: false
+        default: "1.0.0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ics-astra-build-${{ github.ref }}-${{ inputs.arch || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  resolve-matrix:
+    name: Résoudre la matrice d'architectures
+    runs-on: ubuntu-latest
+    outputs:
+      arches: ${{ steps.set-matrix.outputs.arches }}
+    steps:
+      - name: Déterminer les architectures cibles
+        id: set-matrix
+        shell: bash
+        run: |
+          SELECTED="${{ inputs.arch || 'all' }}"
+          if [[ "$SELECTED" == "all" ]]; then
+            echo 'arches=["amd64","i386","arm64","armhf"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "arches=[\"${SELECTED}\"]" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build ICS Astra OS (${{ matrix.arch }})
+    needs: resolve-matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJson(needs.resolve-matrix.outputs.arches) }}
+
+    steps:
+      - name: Libérer de l'espace disque sur le runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h
+
+      - name: Cloner le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer les dépendances de compilation
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap \
+            qemu-user-static \
+            binfmt-support \
+            xorriso \
+            mtools \
+            dosfstools \
+            parted \
+            grub-common \
+            grub-pc-bin \
+            grub-efi-amd64-bin \
+            grub-efi-ia32-bin \
+            squashfs-tools \
+            imagemagick \
+            librsvg2-bin \
+            ffmpeg \
+            xz-utils \
+            ca-certificates \
+            curl
+
+      - name: Activer QEMU binfmt pour les architectures ARM
+        if: matrix.arch == 'arm64' || matrix.arch == 'armhf'
+        run: |
+          sudo update-binfmts --enable qemu-aarch64 || true
+          sudo update-binfmts --enable qemu-arm || true
+          ls -la /proc/sys/fs/binfmt_misc/ || true
+
+      - name: Vérifier les assets visuels (Boot GIF & Suite ICS Office)
+        run: |
+          for asset in 1000167629.gif 1000166760.png; do
+            if [[ -f "$asset" || -f "assets/$asset" ]]; then
+              echo "Asset trouvé : $asset"
+            else
+              echo "::warning::Asset optionnel absent ($asset) — le fallback Bleu Spatial intégré sera utilisé."
+            fi
+          done
+
+      - name: Compiler ICS Astra OS (${{ matrix.arch }})
+        env:
+          OS_VERSION: ${{ inputs.os_version || '1.0.0' }}
+          DEBIAN_RELEASE: bookworm
+        run: |
+          chmod +x build-os.sh
+          sudo -E ./build-os.sh "${{ matrix.arch }}"
+
+      - name: Générer le résumé SHA-256
+        run: |
+          {
+            echo "## ICS Astra OS — \`${{ matrix.arch }}\`"
+            echo ""
+            echo "| Fichier | Taille | SHA-256 |"
+            echo "| :--- | ---: | :--- |"
+            for f in dist-images/*.iso dist-images/*.img.xz; do
+              [[ -e "$f" ]] || continue
+              SIZE="$(du -h "$f" | cut -f1)"
+              HASH="$(cut -d' ' -f1 "${f}.sha256")"
+              echo "| \`$(basename "$f")\` | ${SIZE} | \`${HASH}\` |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publier les artefacts (ISO / Image ARM + checksums)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ICS-Astra-OS-${{ matrix.arch }}
+          path: |
+            dist-images/ICS-Astra-OS-${{ matrix.arch }}.iso
+            dist-images/ICS-Astra-OS-${{ matrix.arch }}.iso.sha256
+            dist-images/ICS-Astra-OS-${{ matrix.arch }}.img.xz
+            dist-images/ICS-Astra-OS-${{ matrix.arch }}.img.xz.sha256
+          if-no-files-found: error
+          retention-days: 14
